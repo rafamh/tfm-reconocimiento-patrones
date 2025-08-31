@@ -1,11 +1,15 @@
 from tensorflow.keras.models import Model
-from tensorflow.keras.layers import (Input, TimeDistributed, LSTM, 
-                                   Dense, Dropout, GlobalAveragePooling2D, Flatten)
-from tensorflow.keras.applications import ResNet50  # Importación corregida
+from tensorflow.keras.layers import (Input, TimeDistributed, LSTM, GRU,
+                                   Dense, Dropout, GlobalAveragePooling2D, Flatten,
+                                   BatchNormalization)
+from tensorflow.keras.applications import ResNet50
 from tensorflow.keras.optimizers import Adam
+from tensorflow.keras.regularizers import l2
 
 def create_action_recognition_model(sequence_length, image_height, image_width, num_classes, 
-                                   lstm_units=128, dropout_rate=0.5, trainable_cnn=False):
+                                   lstm_units=128, dropout_rate=0.5, trainable_cnn=False,
+                                   regularization_rate=0.001, use_batchnorm=True,
+                                   intermediate_dense_units=64, rnn_type='lstm'):
     """
     Crea modelo híbrido CNN-RNN con ResNet50 preentrenada
     
@@ -14,9 +18,13 @@ def create_action_recognition_model(sequence_length, image_height, image_width, 
         image_height: Alto de las imágenes
         image_width: Ancho de las imágenes
         num_classes: Número de clases de salida
-        lstm_units: Número de unidades en la capa LSTM
+        lstm_units: Número de unidades en la capa LSTM/GRU
         dropout_rate: Tasa de dropout para regularización
         trainable_cnn: Si las capas de la CNN se deben entrenar o no
+        regularization_rate: Tasa de regularización L2
+        use_batchnorm: Si se usa Batch Normalization
+        intermediate_dense_units: Unidades en la capa densa intermedia
+        rnn_type: Tipo de RNN ('lstm' o 'gru')
     
     Returns:
         Modelo compilado de Keras
@@ -24,7 +32,7 @@ def create_action_recognition_model(sequence_length, image_height, image_width, 
     # Capa de entrada
     input_layer = Input(shape=(sequence_length, image_height, image_width, 3))
     
-    # CNN base (ResNet50 preentrenada) - ¡CORREGIDO!
+    # CNN base (ResNet50 preentrenada)
     cnn_base = ResNet50(weights='imagenet', include_top=False, 
                        input_shape=(image_height, image_width, 3))
     
@@ -39,15 +47,32 @@ def create_action_recognition_model(sequence_length, image_height, image_width, 
     # Extracción de características
     cnn_features = TimeDistributed(GlobalAveragePooling2D())(cnn_output)
     
-    # Capa LSTM para modelado temporal
-    lstm_out = LSTM(lstm_units, return_sequences=False)(cnn_features)
+    # Capa RNN para modelado temporal
+    if rnn_type.lower() == 'gru':
+        rnn_out = GRU(lstm_units, return_sequences=False, 
+                     kernel_regularizer=l2(regularization_rate))(cnn_features)
+    else:
+        rnn_out = LSTM(lstm_units, return_sequences=False, 
+                      kernel_regularizer=l2(regularization_rate))(cnn_features)
+    
+    # Batch Normalization
+    if use_batchnorm:
+        rnn_out = BatchNormalization()(rnn_out)
     
     # Regularización
     if dropout_rate > 0:
-        lstm_out = Dropout(dropout_rate)(lstm_out)
+        rnn_out = Dropout(dropout_rate)(rnn_out)
+    
+    # Capa densa intermedia con regularización
+    dense_layer = Dense(intermediate_dense_units, activation='relu', 
+                       kernel_regularizer=l2(regularization_rate))(rnn_out)
+    
+    # Más regularización
+    if dropout_rate > 0:
+        dense_layer = Dropout(dropout_rate/2)(dense_layer)
     
     # Capa de salida
-    output_layer = Dense(num_classes, activation='softmax')(lstm_out)
+    output_layer = Dense(num_classes, activation='softmax')(dense_layer)
     
     # Crear modelo
     model = Model(inputs=input_layer, outputs=output_layer)
@@ -61,13 +86,14 @@ def create_action_recognition_model(sequence_length, image_height, image_width, 
     
     return model
 
-def unfreeze_cnn_layers(model, unfreeze_last_n_layers=10):
+def unfreeze_cnn_layers(model, unfreeze_last_n_layers=10, learning_rate=0.00001):
     """
     Descongela las últimas n capas de la CNN para fine-tuning
     
     Args:
         model: Modelo de Keras
         unfreeze_last_n_layers: Número de capas a descongelar desde el final
+        learning_rate: Tasa de aprendizaje para fine-tuning
     
     Returns:
         Modelo con capas descongeladas
@@ -88,7 +114,7 @@ def unfreeze_cnn_layers(model, unfreeze_last_n_layers=10):
     
     # Recompilar modelo con nuevo learning rate más bajo
     model.compile(
-        optimizer=Adam(learning_rate=0.00001),  # LR más bajo para fine-tuning
+        optimizer=Adam(learning_rate=learning_rate),
         loss='sparse_categorical_crossentropy',
         metrics=['accuracy']
     )

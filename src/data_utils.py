@@ -186,16 +186,10 @@ def load_dataset_info(dataset_path, specific_classes=None, max_videos_per_class=
 
 
 
+# En data_utils.py, mejora la función de aumento de datos
 def augment_video_frames(frames, augmentation_type="all"):
     """
-    Aplica aumentación de datos a una secuencia de frames de video
-    
-    Args:
-        frames: Secuencia de frames (n_frames, height, width, channels)
-        augmentation_type: Tipo de aumentación ("all", "spatial", "temporal", "color")
-    
-    Returns:
-        Frames aumentados
+    Aumento de datos más robusto para videos
     """
     augmented_frames = []
     
@@ -204,49 +198,62 @@ def augment_video_frames(frames, augmentation_type="all"):
         if frame.dtype != np.uint8:
             frame = ((frame - frame.min()) / (frame.max() - frame.min()) * 255).astype(np.uint8)
         
-        # Aplicar transformaciones espaciales (consistentes para todos los frames)
+        # Transformaciones geométricas más variadas
         if augmentation_type in ["all", "spatial"]:
-            # Rotación aleatoria (-15 to 15 degrees)
-            angle = np.random.uniform(-15, 15)
+            # Rotación aleatoria (-20 to 20 degrees)
+            angle = np.random.uniform(-20, 20)
             h, w = frame.shape[:2]
             center = (w // 2, h // 2)
             M = cv2.getRotationMatrix2D(center, angle, 1.0)
-            frame = cv2.warpAffine(frame, M, (w, h))
+            frame = cv2.warpAffine(frame, M, (w, h), borderMode=cv2.BORDER_REPLICATE)
             
-            # Flip horizontal aleatorio
+            # Flip horizontal y vertical aleatorio
             if np.random.random() > 0.5:
-                frame = cv2.flip(frame, 1)
-        
-        # Aplicar transformaciones de color
-        if augmentation_type in ["all", "color"]:
-            # Ajuste de brillo
-            brightness = np.random.uniform(0.8, 1.2)
-            frame = cv2.convertScaleAbs(frame, alpha=brightness, beta=0)
+                frame = cv2.flip(frame, 1)  # Horizontal
+            if np.random.random() > 0.5:
+                frame = cv2.flip(frame, 0)  # Vertical
+                
+            # Zoom aleatorio (0.8 to 1.2)
+            zoom_factor = np.random.uniform(0.8, 1.2)
+            new_h, new_w = int(h * zoom_factor), int(w * zoom_factor)
+            frame = cv2.resize(frame, (new_w, new_h))
             
-            # Ajuste de contraste
-            contrast = np.random.uniform(0.8, 1.2)
-            frame = cv2.convertScaleAbs(frame, alpha=contrast, beta=0)
+            # Recortar al tamaño original
+            if zoom_factor > 1:
+                # Si zoom in, recortar el centro
+                start_y = (new_h - h) // 2
+                start_x = (new_w - w) // 2
+                frame = frame[start_y:start_y+h, start_x:start_x+w]
+            else:
+                # Si zoom out, rellenar con bordes
+                pad_y = (h - new_h) // 2
+                pad_x = (w - new_w) // 2
+                frame = cv2.copyMakeBorder(frame, pad_y, pad_y, pad_x, pad_x, 
+                                         cv2.BORDER_REPLICATE)
+        
+        # Transformaciones de color más intensas
+        if augmentation_type in ["all", "color"]:
+            # Variación de brillo y contraste
+            alpha = np.random.uniform(0.8, 1.2)  # Contraste
+            beta = np.random.uniform(-20, 20)    # Brillo
+            frame = cv2.convertScaleAbs(frame, alpha=alpha, beta=beta)
+            
+            # Variación de saturación (convertir a HSV)
+            hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+            hsv[..., 1] = hsv[..., 1] * np.random.uniform(0.8, 1.2)
+            hsv[..., 1] = np.clip(hsv[..., 1], 0, 255)
+            frame = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+        
+        # Añadir ruido
+        if np.random.random() > 0.5:
+            noise = np.random.normal(0, 10, frame.shape).astype(np.uint8)
+            frame = cv2.add(frame, noise)
         
         # Convertir de vuelta a float y preprocesar
         frame = frame.astype(np.float32)
         frame = preprocess_input(frame)
         
         augmented_frames.append(frame)
-    
-    # Aplicar transformaciones temporales
-    if augmentation_type in ["all", "temporal"] and len(augmented_frames) > 1:
-        # Pequeña probabilidad de revertir el orden de los frames
-        if np.random.random() < 0.1:
-            augmented_frames = augmented_frames[::-1]
-            
-        # Pequeña probabilidad de omitir algunos frames
-        if np.random.random() < 0.1 and len(augmented_frames) > 5:
-            skip = np.random.randint(1, 3)
-            augmented_frames = augmented_frames[::skip]
-            # Rellenar si es necesario
-            while len(augmented_frames) < len(frames):
-                augmented_frames.append(augmented_frames[-1])
-            augmented_frames = augmented_frames[:len(frames)]
     
     return np.array(augmented_frames)
 

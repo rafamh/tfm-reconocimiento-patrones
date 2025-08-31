@@ -1,6 +1,6 @@
 import numpy as np
 import tensorflow as tf
-from .data_utils import extract_frames
+from .data_utils import augment_video_frames, extract_frames
 
 class DataGenerator(tf.keras.utils.Sequence):
     'Genera datos por lotes para el entrenamiento en Keras'
@@ -32,19 +32,26 @@ class DataGenerator(tf.keras.utils.Sequence):
         self.indexes = np.arange(len(self.video_paths))
         np.random.shuffle(self.indexes)
 
-    def __data_generation(self, video_paths_batch, labels_batch):
-        'Genera los datos del lote (fotogramas y etiquetas)'
-        X = np.empty((self.batch_size, self.sequence_length, self.image_height, self.image_width, 3))
-        y = np.empty((self.batch_size), dtype=int)
+    # En generator.py, mejora el método __data_generation
+def __data_generation(self, video_paths_batch, labels_batch):
+    'Genera los datos del lote con aumento de datos'
+    X = np.empty((self.batch_size, self.sequence_length, self.image_height, self.image_width, 3))
+    y = np.empty((self.batch_size), dtype=int)
 
-        for i, video_path in enumerate(video_paths_batch):
-            frames = extract_frames(video_path, self.sequence_length, self.image_height, self.image_width)
-            if frames is not None:
-                X[i,] = frames
-                y[i] = labels_batch[i]
-            else:
-                # Si no se pueden extraer frames, usar frames en blanco
-                X[i,] = np.zeros((self.sequence_length, self.image_height, self.image_width, 3))
-                y[i] = 0  # Usar una clase por defecto
+    for i, video_path in enumerate(video_paths_batch):
+        frames = extract_frames(video_path, self.sequence_length, self.image_height, self.image_width)
+        
+        if frames is not None:
+            # Aplicar aumento de datos con un 50% de probabilidad
+            if np.random.random() > 0.5:
+                frames = augment_video_frames(frames)
+            
+            X[i,] = frames
+            y[i] = labels_batch[i]
+        else:
+            # Manejo de errores más robusto
+            print(f"Warning: No se pudieron extraer frames de {video_path}")
+            X[i,] = np.zeros((self.sequence_length, self.image_height, self.image_width, 3))
+            y[i] = 0
 
-        return X, y
+    return X, y

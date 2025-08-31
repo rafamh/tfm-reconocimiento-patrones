@@ -1,9 +1,10 @@
 import numpy as np
 import tensorflow as tf
-from .data_utils import frames_extraction
+from .data_utils import extract_frames
 
 class DataGenerator(tf.keras.utils.Sequence):
     'Genera datos por lotes para el entrenamiento en Keras'
+    
     def __init__(self, video_paths, labels, batch_size, sequence_length, image_height, image_width, num_classes):
         self.video_paths = video_paths
         self.labels = labels
@@ -37,9 +38,13 @@ class DataGenerator(tf.keras.utils.Sequence):
         y = np.empty((self.batch_size), dtype=int)
 
         for i, video_path in enumerate(video_paths_batch):
-            frames = frames_extraction(video_path, self.sequence_length, self.image_height, self.image_width)
+            frames = extract_frames(video_path, self.sequence_length, self.image_height, self.image_width)
             if frames is not None:
                 X[i,] = frames
                 y[i] = labels_batch[i]
+            else:
+                # Si no se pueden extraer frames, usar frames en blanco
+                X[i,] = np.zeros((self.sequence_length, self.image_height, self.image_width, 3))
+                y[i] = 0  # Usar una clase por defecto
 
         return X, y

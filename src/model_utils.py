@@ -1,76 +1,186 @@
-# Archivo: src/model_utils.py (Versión Corregida)
-
-import os
-import matplotlib.pyplot as plt
-import seaborn as sns
-from tensorflow.keras.layers import Input, Dense, Flatten, TimeDistributed, LSTM
 from tensorflow.keras.models import Model
-from tensorflow.keras.applications.resnet50 import ResNet50
+from tensorflow.keras.layers import (Input, TimeDistributed, LSTM, 
+                                   Dense, Dropout, GlobalAveragePooling2D, Flatten)
+from tensorflow.keras.applications import ResNet50  # Importación corregida
+from tensorflow.keras.optimizers import Adam
 
-def create_action_recognition_model(sequence_length, image_height, image_width, num_classes):
+def create_action_recognition_model(sequence_length, image_height, image_width, num_classes, 
+                                   lstm_units=128, dropout_rate=0.5, trainable_cnn=False):
     """
-    Crea, compila y devuelve el modelo híbrido CNN-RNN para reconocimiento de acciones.
-    Esta versión es más explícita para evitar errores de shape con TimeDistributed.
+    Crea modelo híbrido CNN-RNN con ResNet50 preentrenada
+    
+    Args:
+        sequence_length: Número de frames en la secuencia
+        image_height: Alto de las imágenes
+        image_width: Ancho de las imágenes
+        num_classes: Número de clases de salida
+        lstm_units: Número de unidades en la capa LSTM
+        dropout_rate: Tasa de dropout para regularización
+        trainable_cnn: Si las capas de la CNN se deben entrenar o no
+    
+    Returns:
+        Modelo compilado de Keras
     """
-    # --- CAMBIOS PRINCIPALES AQUÍ ---
-
-    # 1. Definir la forma de entrada para UN SOLO fotograma.
-    frame_input_shape = (image_height, image_width, 3)
-
-    # 2. Instanciar ResNet50 SIN un `input_shape` específico todavía.
-    resnet_base = ResNet50(include_top=False, weights='imagenet')
-    resnet_base.trainable = False
-
-    # 3. Construir un "sub-modelo" explícito que se encargue de un solo fotograma.
-    #    Esto crea un grafo de capas limpio y sin ambigüedades.
-    frame_input = Input(shape=frame_input_shape)
-    frame_features = resnet_base(frame_input)
-    # Creamos el sub-modelo extractor de características.
-    feature_extractor = Model(inputs=frame_input, outputs=frame_features, name="feature_extractor")
-
-    # 4. Ahora, construimos el modelo principal que maneja secuencias de video.
-    video_input = Input(shape=(sequence_length, image_height, image_width, 3))
+    # Capa de entrada
+    input_layer = Input(shape=(sequence_length, image_height, image_width, 3))
     
-    # 5. Envolvemos nuestro "sub-modelo" con TimeDistributed. Esto es más estable.
-    time_distributed_features = TimeDistributed(feature_extractor)(video_input)
+    # CNN base (ResNet50 preentrenada) - ¡CORREGIDO!
+    cnn_base = ResNet50(weights='imagenet', include_top=False, 
+                       input_shape=(image_height, image_width, 3))
     
-    # --- FIN DE LOS CAMBIOS PRINCIPALES ---
-
-    # El resto del modelo sigue igual.
-    flattened_features = TimeDistributed(Flatten())(time_distributed_features)
-    lstm_output = LSTM(units=128, dropout=0.4, recurrent_dropout=0.4)(flattened_features)
-    output = Dense(num_classes, activation='softmax')(lstm_output)
+    # Congelar capas CNN si no se van a fine-tunear
+    if not trainable_cnn:
+        for layer in cnn_base.layers:
+            layer.trainable = False
     
-    model = Model(inputs=video_input, outputs=output)
-    model.compile(loss='sparse_categorical_crossentropy', optimizer='Adam', metrics=['accuracy'])
+    # Capa TimeDistributed para aplicar CNN a cada frame
+    cnn_output = TimeDistributed(cnn_base)(input_layer)
+    
+    # Extracción de características
+    cnn_features = TimeDistributed(GlobalAveragePooling2D())(cnn_output)
+    
+    # Capa LSTM para modelado temporal
+    lstm_out = LSTM(lstm_units, return_sequences=False)(cnn_features)
+    
+    # Regularización
+    if dropout_rate > 0:
+        lstm_out = Dropout(dropout_rate)(lstm_out)
+    
+    # Capa de salida
+    output_layer = Dense(num_classes, activation='softmax')(lstm_out)
+    
+    # Crear modelo
+    model = Model(inputs=input_layer, outputs=output_layer)
+    
+    # Compilar modelo
+    model.compile(
+        optimizer=Adam(learning_rate=0.0001),
+        loss='sparse_categorical_crossentropy',
+        metrics=['accuracy']
+    )
     
     return model
 
-def plot_training_history(history, output_dir):
+def unfreeze_cnn_layers(model, unfreeze_last_n_layers=10):
     """
-    Grafica la precisión y la pérdida del entrenamiento y la validación.
-    Guarda el gráfico en la carpeta de salida.
+    Descongela las últimas n capas de la CNN para fine-tuning
+    
+    Args:
+        model: Modelo de Keras
+        unfreeze_last_n_layers: Número de capas a descongelar desde el final
+    
+    Returns:
+        Modelo con capas descongeladas
     """
-    # Esta función no necesita cambios.
-    plt.figure(figsize=(12, 4))
+    # Encontrar la capa TimeDistributed que contiene la CNN
+    for layer in model.layers:
+        if isinstance(layer, TimeDistributed):
+            cnn_model = layer.layer
+            break
+    else:
+        print("No se encontró capa TimeDistributed con CNN")
+        return model
     
-    plt.subplot(1, 2, 1)
-    plt.plot(history.history['accuracy'], label='Precisión de Entrenamiento')
-    plt.plot(history.history['val_accuracy'], label='Precisión de Validación')
-    plt.title('Precisión del Modelo')
-    plt.xlabel('Época')
-    plt.ylabel('Precisión')
-    plt.legend()
+    # Descongelar últimas n capas
+    total_layers = len(cnn_model.layers)
+    for i, layer in enumerate(cnn_model.layers):
+        layer.trainable = (i >= total_layers - unfreeze_last_n_layers)
     
-    plt.subplot(1, 2, 2)
-    plt.plot(history.history['loss'], label='Pérdida de Entrenamiento')
-    plt.plot(history.history['val_loss'], label='Pérdida de Validación')
-    plt.title('Pérdida del Modelo')
-    plt.xlabel('Época')
-    plt.ylabel('Pérdida')
-    plt.legend()
+    # Recompilar modelo con nuevo learning rate más bajo
+    model.compile(
+        optimizer=Adam(learning_rate=0.00001),  # LR más bajo para fine-tuning
+        loss='sparse_categorical_crossentropy',
+        metrics=['accuracy']
+    )
     
-    plot_path = os.path.join(output_dir, 'plots', 'training_history.png')
-    os.makedirs(os.path.dirname(plot_path), exist_ok=True)
-    plt.savefig(plot_path)
-    plt.show()
+    return model
+
+def create_simple_model(sequence_length, image_height, image_width, num_classes):
+    """
+    Crea un modelo más simple para pruebas rápidas
+    """
+    import tensorflow as tf
+    from tensorflow.keras.models import Sequential
+    from tensorflow.keras.layers import Conv2D, MaxPooling2D, TimeDistributed
+    
+    model = Sequential([
+        # Capa TimeDistributed para aplicar las mismas convoluciones a cada frame
+        TimeDistributed(Conv2D(16, (3, 3), activation='relu'), 
+                       input_shape=(sequence_length, image_height, image_width, 3)),
+        TimeDistributed(MaxPooling2D(2, 2)),
+        TimeDistributed(Conv2D(32, (3, 3), activation='relu')),
+        TimeDistributed(MaxPooling2D(2, 2)),
+        TimeDistributed(Conv2D(64, (3, 3), activation='relu')),
+        TimeDistributed(MaxPooling2D(2, 2)),
+        
+        # Aplanar para LSTM
+        TimeDistributed(Flatten()),
+        
+        # LSTM para secuencias temporales
+        LSTM(64),
+        
+        # Capas fully connected
+        Dense(128, activation='relu'),
+        Dropout(0.5),
+        Dense(num_classes, activation='softmax')
+    ])
+    
+    model.compile(
+        optimizer='adam',
+        loss='sparse_categorical_crossentropy',
+        metrics=['accuracy']
+    )
+    
+    return model
+
+
+
+def create_hybrid_model(sequence_length, image_height, image_width, num_classes, 
+                       lstm_units=128, dropout_rate=0.5, trainable_cnn=False):
+    """
+    Crea modelo híbrido CNN-RNN con ResNet50 preentrenada
+    """
+    # Capa de entrada
+    input_layer = Input(shape=(sequence_length, image_height, image_width, 3))
+    
+    # CNN base (ResNet50 preentrenada)
+    cnn_base = ResNet50(weights='imagenet', include_top=False, 
+                       input_shape=(image_height, image_width, 3))
+    
+    # Congelar capas CNN si no se van a fine-tunear
+    if not trainable_cnn:
+        for layer in cnn_base.layers:
+            layer.trainable = False
+    
+    # Capa TimeDistributed para aplicar CNN a cada frame
+    cnn_output = TimeDistributed(cnn_base)(input_layer)
+    
+    # Extracción de características (2 opciones)
+    # Opción 1: Global Average Pooling (mejor para preservar información espacial)
+    cnn_features = TimeDistributed(GlobalAveragePooling2D())(cnn_output)
+    
+    # Opción 2: Flatten (alternativa)
+    # cnn_features = TimeDistributed(Flatten())(cnn_output)
+    
+    # Capa LSTM para modelado temporal
+    lstm_out = LSTM(lstm_units, return_sequences=False)(cnn_features)
+    
+    # Regularización
+    if dropout_rate > 0:
+        lstm_out = Dropout(dropout_rate)(lstm_out)
+    
+    # Capa de salida
+    output_layer = Dense(num_classes, activation='softmax')(lstm_out)
+    
+    # Crear modelo
+    model = Model(inputs=input_layer, outputs=output_layer)
+    
+    # Compilar modelo
+    model.compile(
+        optimizer=Adam(learning_rate=0.0001),
+        loss='sparse_categorical_crossentropy',
+        metrics=['accuracy']
+    )
+    
+    return model
+

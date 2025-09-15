@@ -189,65 +189,74 @@ def load_dataset_info(dataset_path, specific_classes=None, max_videos_per_class=
 # En data_utils.py, mejora la función de aumento de datos
 def augment_video_frames(frames, augmentation_type="all"):
     """
-    Aumento de datos más robusto para videos
+    Aumento de datos más robusto para videos con transformaciones temporales y espaciales
     """
     augmented_frames = []
+    
+    # Determinar transformaciones a aplicar a toda la secuencia
+    apply_flip = np.random.random() > 0.5
+    rotation_angle = np.random.uniform(-15, 15)
+    zoom_factor = np.random.uniform(0.9, 1.1)
+    brightness_shift = np.random.uniform(-0.2, 0.2)
     
     for frame in frames:
         # Convertir de float a uint8 para OpenCV
         if frame.dtype != np.uint8:
             frame = ((frame - frame.min()) / (frame.max() - frame.min()) * 255).astype(np.uint8)
         
-        # Transformaciones geométricas más variadas
+        # Transformaciones espaciales consistentes en toda la secuencia
         if augmentation_type in ["all", "spatial"]:
-            # Rotación aleatoria (-20 to 20 degrees)
-            angle = np.random.uniform(-20, 20)
+            # Rotación
             h, w = frame.shape[:2]
             center = (w // 2, h // 2)
-            M = cv2.getRotationMatrix2D(center, angle, 1.0)
-            frame = cv2.warpAffine(frame, M, (w, h), borderMode=cv2.BORDER_REPLICATE)
+            M = cv2.getRotationMatrix2D(center, rotation_angle, 1.0)
+            frame = cv2.warpAffine(frame, M, (w, h), borderMode=cv2.BORDER_REFLECT_101)
             
-            # Flip horizontal y vertical aleatorio
-            if np.random.random() > 0.5:
-                frame = cv2.flip(frame, 1)  # Horizontal
-            if np.random.random() > 0.5:
-                frame = cv2.flip(frame, 0)  # Vertical
-                
-            # Zoom aleatorio (0.8 to 1.2)
-            zoom_factor = np.random.uniform(0.8, 1.2)
+            # Zoom
             new_h, new_w = int(h * zoom_factor), int(w * zoom_factor)
             frame = cv2.resize(frame, (new_w, new_h))
             
-            # Recortar al tamaño original
+            # Recortar o rellenar al tamaño original
             if zoom_factor > 1:
-                # Si zoom in, recortar el centro
                 start_y = (new_h - h) // 2
                 start_x = (new_w - w) // 2
                 frame = frame[start_y:start_y+h, start_x:start_x+w]
             else:
-                # Si zoom out, rellenar con bordes
                 pad_y = (h - new_h) // 2
                 pad_x = (w - new_w) // 2
                 frame = cv2.copyMakeBorder(frame, pad_y, pad_y, pad_x, pad_x, 
-                                         cv2.BORDER_REPLICATE)
+                                         cv2.BORDER_REFLECT_101)
+            
+            # Flip horizontal
+            if apply_flip:
+                frame = cv2.flip(frame, 1)
         
-        # Transformaciones de color más intensas
+        # Transformaciones de color
         if augmentation_type in ["all", "color"]:
-            # Variación de brillo y contraste
-            alpha = np.random.uniform(0.8, 1.2)  # Contraste
-            beta = np.random.uniform(-20, 20)    # Brillo
-            frame = cv2.convertScaleAbs(frame, alpha=alpha, beta=beta)
+            # Convertir a float para operaciones
+            frame = frame.astype(np.float32)
+            
+            # Variación de brillo
+            frame = frame + (brightness_shift * 255)
+            frame = np.clip(frame, 0, 255)
+            
+            # Variación de contraste
+            contrast_factor = np.random.uniform(0.8, 1.2)
+            frame = frame * contrast_factor
+            frame = np.clip(frame, 0, 255)
             
             # Variación de saturación (convertir a HSV)
-            hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-            hsv[..., 1] = hsv[..., 1] * np.random.uniform(0.8, 1.2)
+            frame = frame.astype(np.uint8)
+            hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV).astype(np.float32)
+            hsv[..., 1] = hsv[..., 1] * np.random.uniform(0.7, 1.3)
             hsv[..., 1] = np.clip(hsv[..., 1], 0, 255)
-            frame = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+            frame = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
         
-        # Añadir ruido
-        if np.random.random() > 0.5:
-            noise = np.random.normal(0, 10, frame.shape).astype(np.uint8)
-            frame = cv2.add(frame, noise)
+        # Añadir ruido gaussiano
+        if np.random.random() > 0.7:
+            noise = np.random.normal(0, 8, frame.shape).astype(np.float32)
+            frame = frame.astype(np.float32) + noise
+            frame = np.clip(frame, 0, 255)
         
         # Convertir de vuelta a float y preprocesar
         frame = frame.astype(np.float32)

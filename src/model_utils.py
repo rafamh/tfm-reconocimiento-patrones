@@ -1,10 +1,106 @@
+
+import tensorflow as tf
 from tensorflow.keras.models import Model
 from tensorflow.keras.layers import (Input, TimeDistributed, LSTM, GRU,
                                    Dense, Dropout, GlobalAveragePooling2D, Flatten,
-                                   BatchNormalization)
-from tensorflow.keras.applications import ResNet50
+                                   BatchNormalization, Bidirectional, GlobalAveragePooling1D)
+from tensorflow.keras.applications import ResNet50, EfficientNetB4
 from tensorflow.keras.optimizers import Adam
 from tensorflow.keras.regularizers import l2
+from tensorflow.keras import backend as K
+from tensorflow.keras.applications import ResNet50
+
+
+def create_advanced_action_recognition_model(sequence_length, image_height, image_width, num_classes, 
+                                           lstm_units=256, dropout_rate=0.5, trainable_cnn=False,
+                                           regularization_rate=0.001, use_batchnorm=True,
+                                           intermediate_dense_units=128, rnn_type='lstm',
+                                           use_attention=True, use_bidirectional=True):
+    """
+    Crea modelo híbrido CNN-RNN avanzado con EfficientNetB4 preentrenada
+    """
+    # Capa de entrada - Asegurar que es para 3 canales (RGB)
+    input_layer = Input(shape=(sequence_length, image_height, image_width, 3))
+    
+    # CNN base (EfficientNetB4 preentrenada) - Especificar 3 canales
+    cnn_base = ResNet50(weights='imagenet', include_top=False, 
+                   input_shape=(image_height, image_width, 3))
+    
+    # Congelar capas CNN si no se van a fine-tunear
+    if not trainable_cnn:
+        for layer in cnn_base.layers:
+            layer.trainable = False
+    
+    # El resto del código permanece igual...
+    # Capa TimeDistributed para aplicar CNN a cada frame
+    cnn_output = TimeDistributed(cnn_base)(input_layer)
+    
+    # Extracción de características con Global Average Pooling
+    cnn_features = TimeDistributed(GlobalAveragePooling2D())(cnn_output)
+    
+    # Mecanismo de atención
+    if use_attention:
+        # Atención simple para secuencias
+        attention = Dense(1, activation='tanh')(cnn_features)
+        attention = tf.keras.layers.Flatten()(attention)
+        attention = tf.keras.layers.Activation('softmax')(attention)
+        attention = tf.keras.layers.RepeatVector(cnn_features.shape[-1])(attention)
+        attention = tf.keras.layers.Permute([2, 1])(attention)
+        
+        # Aplicar atención
+        attended_features = tf.keras.layers.Multiply()([cnn_features, attention])
+        cnn_features = attended_features
+    
+    # Capa RNN para modelado temporal
+    if rnn_type.lower() == 'gru':
+        rnn_layer = GRU(lstm_units, return_sequences=True, 
+                       kernel_regularizer=l2(regularization_rate))
+    else:
+        rnn_layer = LSTM(lstm_units, return_sequences=True, 
+                        kernel_regularizer=l2(regularization_rate))
+    
+    # Hacer la RNN bidireccional si se solicita
+    if use_bidirectional:
+        rnn_out = Bidirectional(rnn_layer)(cnn_features)
+    else:
+        rnn_out = rnn_layer(cnn_features)
+    
+    # Batch Normalization
+    if use_batchnorm:
+        rnn_out = BatchNormalization()(rnn_out)
+    
+    # Pooling temporal
+    temporal_pooling = GlobalAveragePooling1D()(rnn_out)
+    
+    # Regularización
+    if dropout_rate > 0:
+        temporal_pooling = Dropout(dropout_rate)(temporal_pooling)
+    
+    # Capas densas intermedias con regularización
+    dense_layer = Dense(intermediate_dense_units, activation='relu', 
+                       kernel_regularizer=l2(regularization_rate))(temporal_pooling)
+    dense_layer = BatchNormalization()(dense_layer)
+    dense_layer = Dropout(dropout_rate/2)(dense_layer)
+    
+    dense_layer2 = Dense(intermediate_dense_units//2, activation='relu', 
+                        kernel_regularizer=l2(regularization_rate/2))(dense_layer)
+    dense_layer2 = BatchNormalization()(dense_layer2)
+    dense_layer2 = Dropout(dropout_rate/3)(dense_layer2)
+    
+    # Capa de salida
+    output_layer = Dense(num_classes, activation='softmax')(dense_layer2)
+    
+    # Crear modelo
+    model = Model(inputs=input_layer, outputs=output_layer)
+    
+    # Compilar modelo
+    model.compile(
+        optimizer=Adam(learning_rate=0.0001),
+        loss='sparse_categorical_crossentropy',
+        metrics=['accuracy']
+    )
+    
+    return model
 
 def create_action_recognition_model(sequence_length, image_height, image_width, num_classes, 
                                    lstm_units=128, dropout_rate=0.5, trainable_cnn=False,
